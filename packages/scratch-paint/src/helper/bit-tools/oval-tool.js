@@ -79,8 +79,10 @@ class OvalTool extends paper.Tool {
             this.filled = this.oval.strokeWidth === 0;
             // We don't need to set our color from the selected oval's color because the color state reducers will
             // do that for us every time the selection changes.
-        } else if (this.oval && this.oval.isInserted() && !this.oval.selected) {
-            // Oval got deselected
+        } else if (this.oval && this.oval.isInserted() && !this.oval.selected &&
+            !(this.active && !this.isBoundingBoxMode)) {
+            // Oval got deselected. Not while drawing: the selection clear from mousedown
+            // can arrive after the new shape exists. A move or resize still commits (TR-5057)
             this.commitOval();
         }
     }
@@ -169,6 +171,7 @@ class OvalTool extends paper.Tool {
         if (this.isBoundingBoxMode) {
             this.boundingBoxTool.onMouseUp(event);
             this.isBoundingBoxMode = null;
+            this.active = false;
             return;
         }
 
