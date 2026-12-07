@@ -1,3 +1,5 @@
+import guardRevertDrag from './guard-revert-drag.js';
+
 /**
  * Connect scratch blocks with the vm
  * @param {VirtualMachine} vm - The scratch vm
@@ -5,6 +7,7 @@
  */
 export default function (vm) {
     const ScratchBlocks = require('scratch-blocks');
+    guardRevertDrag(ScratchBlocks.dragging && ScratchBlocks.dragging.BlockDragStrategy);
 
     const jsonForMenuBlock = function (name, menuOptionsFn, category, start) {
         return {
