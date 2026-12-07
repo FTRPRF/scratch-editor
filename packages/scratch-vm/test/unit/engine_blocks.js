@@ -1146,6 +1146,191 @@ test('getAllVariableAndListReferences returns broadcast when we tell it to', t =
     t.end();
 });
 
+// TR-5057: Blockly can attach a block to a parent the VM does not have
+// (its workspace and the VM drifted apart). Keep the block as a script.
+test('moveBlock tolerates a missing new parent', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({
+        id: 'bar',
+        opcode: 'TEST_BLOCK',
+        next: null,
+        fields: {},
+        inputs: {},
+        topLevel: true
+    });
+
+    t.doesNotThrow(() => b.moveBlock({id: 'bar', newParent: 'missing'}));
+    t.doesNotThrow(() => b.moveBlock({id: 'bar', newParent: 'missing', newInput: 'SUBSTACK'}));
+    t.same(b._scripts, ['bar']);
+    t.notOk(b._blocks.bar.parent);
+
+    // Blockly still thinks the block hangs off that parent: dragging it out
+    // names the missing block as oldParent.
+    t.doesNotThrow(() => b.moveBlock({id: 'bar', oldParent: 'missing', oldInput: 'SUBSTACK'}));
+    t.doesNotThrow(() => b.moveBlock({id: 'bar', oldParent: 'missing'}));
+    t.same(b._scripts, ['bar']);
+    t.notOk(b._blocks.bar.parent);
+
+    t.end();
+});
+
+// TR-5057: Blockly reports a missing oldParent while the VM has the block
+// under another parent. Detach it there before making it a script.
+test('moveBlock with a missing oldParent detaches the block from its VM parent', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({id: 'foo', opcode: 'TEST_BLOCK', next: 'bar', fields: {}, inputs: {}, topLevel: true});
+    b.createBlock({
+        id: 'bar',
+        opcode: 'TEST_BLOCK',
+        parent: 'foo',
+        next: null,
+        fields: {},
+        inputs: {},
+        topLevel: false
+    });
+
+    b.moveBlock({id: 'bar', oldParent: 'missing'});
+
+    t.equal(b._blocks.foo.next, null);
+    t.notOk(b._blocks.bar.parent);
+    t.same(b._scripts.sort(), ['bar', 'foo']);
+    t.end();
+});
+
+// TR-5057: a move onto a missing parent with no oldParent at all, while the
+// VM has the block nested: detach it there too, or it is nested and a script.
+test('moveBlock onto a missing parent detaches the block from its VM parent', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({id: 'foo', opcode: 'TEST_BLOCK', next: 'bar', fields: {}, inputs: {}, topLevel: true});
+    b.createBlock({
+        id: 'bar',
+        opcode: 'TEST_BLOCK',
+        parent: 'foo',
+        next: null,
+        fields: {},
+        inputs: {},
+        topLevel: false
+    });
+
+    let changed = 0;
+    b.emitProjectChanged = () => changed++;
+    b.moveBlock({id: 'bar', newParent: 'missing'});
+
+    t.equal(changed, 1);
+    t.equal(b._blocks.foo.next, null);
+    t.notOk(b._blocks.bar.parent);
+    t.same(b._scripts.sort(), ['bar', 'foo']);
+    t.end();
+});
+
+// TR-5057: a desynced move must not attach a block under its own stack.
+test('moveBlock refuses a move that would make a parent cycle', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({id: 'foo', opcode: 'TEST_BLOCK', next: 'bar', fields: {}, inputs: {}, topLevel: true});
+    b.createBlock({
+        id: 'bar',
+        opcode: 'TEST_BLOCK',
+        parent: 'foo',
+        next: null,
+        fields: {},
+        inputs: {},
+        topLevel: false
+    });
+
+    b.moveBlock({id: 'foo', oldParent: 'missing', newParent: 'bar'});
+
+    t.notOk(b._blocks.foo.parent);
+    t.equal(b._blocks.bar.next, null);
+    t.same(b._scripts, ['foo']);
+    t.equal(b.getTopLevelScript('bar'), 'foo');
+    t.end();
+});
+
+// TR-5057: Blockly names an input of the old parent that the VM never recorded.
+test('moveBlock tolerates an oldInput the old parent does not have', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({id: 'foo', opcode: 'TEST_BLOCK', next: null, fields: {}, inputs: {}, topLevel: true});
+    b.createBlock({id: 'bar', opcode: 'TEST_BLOCK', next: null, fields: {}, inputs: {}, topLevel: true});
+
+    t.doesNotThrow(() => b.moveBlock({id: 'bar', oldParent: 'foo', oldInput: 'SUBSTACK'}));
+    t.same(b._scripts.sort(), ['bar', 'foo']);
+    t.end();
+});
+
+// TR-5057: the same for a shadow: its input must not keep naming it.
+test('moveBlock with a missing oldParent clears the shadow reference it leaves', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({
+        id: 'foo',
+        opcode: 'TEST_BLOCK',
+        next: null,
+        fields: {},
+        inputs: {TEXT: {name: 'TEXT', block: 'sh', shadow: 'sh'}},
+        topLevel: true
+    });
+    b.createBlock({id: 'sh', opcode: 'text', parent: 'foo', shadow: true, fields: {}, inputs: {}, topLevel: false});
+
+    b.moveBlock({id: 'sh', oldParent: 'missing'});
+
+    t.same(b._blocks.foo.inputs.TEXT, {name: 'TEXT', block: null, shadow: null});
+    t.notOk(b._blocks.sh.parent);
+    t.end();
+});
+
+// TR-5057: a shadow left without its missing parent goes with the stack.
+test('a delete removes a shadow stranded by a missing parent', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({id: 'sh', opcode: 'text', shadow: true, next: null, fields: {}, inputs: {}, topLevel: true});
+    b.moveBlock({id: 'sh', newParent: 'missing', newInput: 'TEXT'});
+
+    b.blocklyListen({type: 'delete', blockId: 'missing', ids: ['missing', 'sh']});
+
+    t.notOk(b._blocks.sh);
+    t.end();
+});
+
+test('a delete of a stranded shadow itself removes it', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({id: 'sh', opcode: 'text', shadow: true, next: null, fields: {}, inputs: {}, topLevel: true});
+    b.moveBlock({id: 'sh', newParent: 'missing', newInput: 'TEXT'});
+
+    b.blocklyListen({type: 'delete', blockId: 'sh', ids: ['sh']});
+
+    t.notOk(b._blocks.sh);
+    t.end();
+});
+
+// TR-5057: deleting a stack whose root the VM never had still deletes the
+// blocks moveBlock kept top-level under it.
+test('a delete of a missing root removes its known descendants', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({id: 'bar', opcode: 'TEST_BLOCK', next: null, fields: {}, inputs: {}, topLevel: true});
+    b.createBlock({id: 'keep', opcode: 'TEST_BLOCK', next: null, fields: {}, inputs: {}, topLevel: true});
+    b.moveBlock({id: 'bar', newParent: 'missing'});
+
+    b.blocklyListen({type: 'delete', blockId: 'missing', ids: ['missing', 'bar']});
+
+    t.notOk(b._blocks.bar);
+    t.same(b._scripts, ['keep']);
+    t.end();
+});
+
+// TR-5057: Blockly has foo -> missing -> bar, the VM foo and bar (kept
+// top-level). Deleting foo's stack must delete bar too.
+test('a delete of a known root removes detached descendants', t => {
+    const b = new Blocks(new Runtime());
+    b.createBlock({id: 'foo', opcode: 'TEST_BLOCK', next: null, fields: {}, inputs: {}, topLevel: true});
+    b.createBlock({id: 'bar', opcode: 'TEST_BLOCK', next: null, fields: {}, inputs: {}, topLevel: true});
+    b.moveBlock({id: 'bar', newParent: 'missing'});
+
+    b.blocklyListen({type: 'delete', blockId: 'foo', ids: ['foo', 'missing', 'bar']});
+
+    t.notOk(b._blocks.foo);
+    t.notOk(b._blocks.bar);
+    t.same(b._scripts, []);
+    t.end();
+});
+
 // Regression test for bug 878291: moveBlock should not crash when a
 // shadow reference points to a block that does not exist.
 test('moveBlock tolerates missing shadow block', t => {
