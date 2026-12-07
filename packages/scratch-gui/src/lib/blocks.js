@@ -1,4 +1,5 @@
 import guardRevertDrag from './guard-revert-drag.js';
+import guardViewlessComments from './guard-viewless-comments.js';
 
 /**
  * Connect scratch blocks with the vm
@@ -8,6 +9,7 @@ import guardRevertDrag from './guard-revert-drag.js';
 export default function (vm) {
     const ScratchBlocks = require('scratch-blocks');
     guardRevertDrag(ScratchBlocks.dragging && ScratchBlocks.dragging.BlockDragStrategy);
+    guardViewlessComments(ScratchBlocks.comments && ScratchBlocks.comments.RenderedWorkspaceComment);
 
     const jsonForMenuBlock = function (name, menuOptionsFn, category, start) {
         return {
