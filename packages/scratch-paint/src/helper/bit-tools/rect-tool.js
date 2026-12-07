@@ -77,8 +77,10 @@ class RectTool extends paper.Tool {
                 this.thickness = this.rect.strokeWidth;
             }
             this.filled = this.rect.strokeWidth === 0;
-        } else if (this.rect && this.rect.isInserted() && !this.rect.selected) {
-            // Rectangle got deselected
+        } else if (this.rect && this.rect.isInserted() && !this.rect.selected &&
+            !(this.active && !this.isBoundingBoxMode)) {
+            // Rectangle got deselected. Not while drawing: the selection clear from mousedown
+            // can arrive after the new shape exists. A move or resize still commits (TR-5057)
             this.commitRect();
         }
     }
@@ -164,6 +166,7 @@ class RectTool extends paper.Tool {
         if (this.isBoundingBoxMode) {
             this.boundingBoxTool.onMouseUp(event);
             this.isBoundingBoxMode = null;
+            this.active = false;
             return;
         }
 
