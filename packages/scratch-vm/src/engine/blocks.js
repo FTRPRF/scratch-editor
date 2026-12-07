@@ -362,19 +362,31 @@ class Blocks {
                 this.runtime.emitBlockEndDrag(newBlocks, e.blockId);
             }
             break;
-        case 'delete':
-            // Don't accept delete events for missing blocks,
-            // or shadow blocks being obscured.
-            if (!Object.prototype.hasOwnProperty.call(this._blocks, e.blockId) ||
-                this._blocks[e.blockId].shadow) {
+        case 'delete': {
+            const isKnown = Object.prototype.hasOwnProperty.call(this._blocks, e.blockId);
+            // Don't accept delete events for shadow blocks being obscured. A shadow
+            // the missing-parent recovery left without a parent can go (TR-5057).
+            if (isKnown && this._blocks[e.blockId].shadow && this._blocks[this._blocks[e.blockId].parent]) {
                 return;
             }
-            // Inform any runtime to forget about glows on this script.
-            if (this._blocks[e.blockId].topLevel) {
-                this.runtime.quietGlow(e.blockId);
+            if (isKnown) {
+                // Inform any runtime to forget about glows on this script.
+                if (this._blocks[e.blockId].topLevel) {
+                    this.runtime.quietGlow(e.blockId);
+                }
+                this.deleteBlock(e.blockId);
             }
-            this.deleteBlock(e.blockId);
+            // Blocks (shadows too) moveBlock left without a parent because theirs
+            // was missing (TR-5057) are not reachable from the root: delete them by id.
+            (e.ids || []).forEach(id => {
+                const block = this._blocks[id];
+                if (block && !this._blocks[block.parent]) {
+                    this.runtime.quietGlow(id);
+                    this.deleteBlock(id);
+                }
+            });
             break;
+        }
         case 'var_create':
             // Check if the variable being created is global or local
             // If local, create a local var on the current editing target, as long
@@ -768,7 +780,12 @@ class Blocks {
         // Remove from any old parent.
         if (typeof e.oldParent !== 'undefined') {
             const oldParent = this._blocks[e.oldParent];
-            if (typeof e.oldInput !== 'undefined' &&
+            if (!oldParent || (typeof e.oldInput !== 'undefined' && !oldParent.inputs[e.oldInput])) {
+                // A parent or input the VM never had (see the newParent check below, TR-5057).
+                log.warn(`moveBlock: old parent ${e.oldParent} (input ${e.oldInput}) of block ${e.id} ` +
+                    'does not match the VM; detaching it from its VM parent');
+                this._detachFromVmParent(e.id);
+            } else if (typeof e.oldInput !== 'undefined' &&
                 oldParent.inputs[e.oldInput].block === e.id) {
                 // This block was connected to an input. We either want to
                 // restore the shadow block that previously occupied
@@ -799,8 +816,32 @@ class Blocks {
             didChange = true;
         }
 
+        // Blockly and the VM can drift apart: never attach to a parent the VM
+        // does not have, keep the block as a script instead (TR-5057).
+        const hasNewParent = typeof e.newParent !== 'undefined';
+        // Attaching under a block of its own stack would make a parent cycle.
+        let ancestor = hasNewParent ? this._blocks[e.newParent] : null;
+        const seen = new Set();
+        while (ancestor && ancestor.id !== e.id && !seen.has(ancestor.id)) {
+            seen.add(ancestor.id);
+            ancestor = this._blocks[ancestor.parent];
+        }
+        if (ancestor && ancestor.id !== e.id) ancestor = null;
+        if (ancestor) {
+            log.warn(`moveBlock: new parent ${e.newParent} is inside block ${e.id}; keeping it top-level`);
+        }
+        if (hasNewParent && (!this._blocks[e.newParent] || ancestor)) {
+            if (!ancestor) {
+                log.warn(`moveBlock: new parent ${e.newParent} of block ${e.id} is missing; keeping it top-level`);
+            }
+            if (this._blocks[e.id].parent) {
+                this._detachFromVmParent(e.id);
+                didChange = true;
+            }
+        }
+
         // Is this block a top-level block?
-        if (typeof e.newParent === 'undefined') {
+        if (!hasNewParent || !this._blocks[e.newParent] || ancestor) {
             if (!this._blocks[e.id].shadow) {
                 this._addScript(e.id);
             }
@@ -836,6 +877,25 @@ class Blocks {
         this.resetCache();
 
         if (didChange) this.emitProjectChanged();
+    }
+
+
+    /**
+     * Detach a block from the parent the VM has for it, whatever Blockly reports (TR-5057).
+     * @param {!string} id Id of the block to detach.
+     */
+    _detachFromVmParent (id) {
+        const parent = this._blocks[this._blocks[id].parent];
+        if (parent) {
+            if (parent.next === id) parent.next = null;
+            for (const name in parent.inputs) {
+                const input = parent.inputs[name];
+                if (input.shadow === id) input.shadow = null;
+                if (input.block !== id) continue;
+                input.block = input.shadow && this._blocks[input.shadow] ? input.shadow : null;
+            }
+        }
+        this._blocks[id].parent = null;
     }
 
 
