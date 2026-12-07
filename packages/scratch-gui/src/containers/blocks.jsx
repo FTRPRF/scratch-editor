@@ -54,6 +54,17 @@ const DroppableBlocks = DropAreaHOC([
     DragConstants.BACKPACK_CODE
 ])(BlocksComponent);
 
+// The VM can name a block the workspace does not show (yet or any more):
+// scratch-blocks throws on it, so skip it rather than crash (TR-5057).
+const callForBlock = (component, name, id, call) => {
+    if (component.isUnmounted) return;
+    try {
+        call(component.ScratchBlocks);
+    } catch (error) {
+        log.warn(`${name}: skipped block missing from the workspace`, id, error);
+    }
+};
+
 class Blocks extends React.Component {
     constructor (props) {
         super(props);
@@ -99,6 +110,8 @@ class Blocks extends React.Component {
         this.toolboxUpdateQueue = [];
     }
     componentDidMount () {
+        // React 18 Strict Mode mounts the same instance again after unmounting it (TR-5057).
+        this.isUnmounted = false;
         this.ScratchBlocks = VMScratchBlocks(this.props.vm, this.props.useCatBlocks);
         this.ScratchBlocks.dialog.setPrompt(this.handlePromptStart);
         this.ScratchBlocks.StatusIndicatorLabel.statusButtonCallback = this.handleConnectionModalStart;
@@ -248,6 +261,8 @@ class Blocks extends React.Component {
         }
     }
     componentWillUnmount () {
+        // Async VM callbacks (locale change, glows) can land after this: they check it (TR-5057).
+        this.isUnmounted = true;
         if (typeof this.disposeBlocksPlugin === 'function') {
             this.disposeBlocksPlugin();
         }
@@ -281,8 +296,11 @@ class Blocks extends React.Component {
     }
     setLocale () {
         this.ScratchBlocks.ScratchMsgs.setLocale(this.props.locale);
+        const workspace = this.workspace;
         this.props.vm.setLocale(this.props.locale, this.props.messages)
             .then(() => {
+                // Skip a workspace that was disposed or replaced meanwhile (TR-5057).
+                if (this.isUnmounted || this.workspace !== workspace) return;
                 this.workspace.getFlyout().setRecyclingEnabled(false);
                 this.props.vm.refreshWorkspace();
                 this.requestToolboxUpdate();
@@ -412,10 +430,10 @@ class Blocks extends React.Component {
         }
     }
     onScriptGlowOn (data) {
-        this.ScratchBlocks.glowStack(data.id, true);
+        callForBlock(this, 'glowStack', data.id, sb => sb.glowStack(data.id, true));
     }
     onScriptGlowOff (data) {
-        this.ScratchBlocks.glowStack(data.id, false);
+        callForBlock(this, 'glowStack', data.id, sb => sb.glowStack(data.id, false));
     }
     onBlockGlowOn (/* data */) {
         // No-op, support may be added in the future
@@ -424,7 +442,7 @@ class Blocks extends React.Component {
         // No-op, support may be added in the future
     }
     onVisualReport (data) {
-        this.ScratchBlocks.reportValue(data.id, data.value);
+        callForBlock(this, 'onVisualReport', data.id, sb => sb.reportValue(data.id, data.value));
     }
     getToolboxXML () {
         // Use try/catch because this requires digging pretty deep into the VM
